@@ -13,8 +13,6 @@ Usage:
                                          # (one horse name per line)
   python halvers.py --no-download        # use files already in ./bsp_data
 
-Run it once a day (cron / Task Scheduler). Outputs go to ./output/.
-
 "Halved" = in-play low (IPMIN) <= BSP / 2, the same definition doubleorbust.com
 uses. Only runners with BSP >= --min-bsp (default 2.02) are counted.
 """
@@ -42,6 +40,7 @@ def download(data_dir, days):
     """Fetch any missing daily files. Past files are cached, so after the first
     run only the newest few days are fetched."""
     os.makedirs(data_dir, exist_ok=True)
+    stats = {"ok": 0, "404": 0, "other_http": 0, "errors": 0, "first_problem": ""}
     today = datetime.now().date()
     for i in range(days + 1):
         d = today - timedelta(days=i)
@@ -56,12 +55,18 @@ def download(data_dir, days):
                     data = r.read()
                 with open(path, "wb") as f:
                     f.write(data)
+                stats["ok"] += 1
             except urllib.error.HTTPError as e:
-                if e.code != 404:
-                    print(f"warn: {e.code} for {file_url(region, d)}", file=sys.stderr)
+                if e.code == 404:
+                    stats["404"] += 1
+                else:
+                    stats["other_http"] += 1
+                    stats["first_problem"] = stats["first_problem"] or f"HTTP {e.code} for {file_url(region, d)}"
             except Exception as e:  # network hiccup: carry on
-                print(f"warn: {e} for {file_url(region, d)}", file=sys.stderr)
+                stats["errors"] += 1
+                stats["first_problem"] = stats["first_problem"] or f"{e} for {file_url(region, d)}"
             time.sleep(0.15)  # be polite
+    return stats
 
 
 def to_float(x):
@@ -89,18 +94,39 @@ def key(n):
     return re.sub(r"[^a-z0-9]", "", clean_name(n).lower())
 
 
-def load_runs(data_dir, since, min_bsp):
+def load_runs(data_dir, since, min_bsp, diag):
     seen = set()
     runs = []
+    diag.update({"files_read": 0, "rows": 0, "bad_date": 0, "too_old": 0,
+                 "no_bsp": 0, "no_inplay_low": 0, "bsp_below_min": 0,
+                 "header": "", "sample_row": ""})
     for fn in sorted(os.listdir(data_dir)):
         if not fn.endswith(".csv"):
             continue
+        diag["files_read"] += 1
         with open(os.path.join(data_dir, fn), newline="", encoding="utf-8-sig") as f:
             for row in csv.DictReader(f):
                 row = {(k or "").strip().upper(): v for k, v in row.items()}
+                diag["rows"] += 1
+                if not diag["header"]:
+                    diag["header"] = ", ".join(row.keys())
+                    diag["sample_row"] = str(dict(list(row.items())[:16]))
                 dt = parse_dt(row.get("EVENT_DT", ""))
                 bsp, ipmin = to_float(row.get("BSP")), to_float(row.get("IPMIN"))
-                if not dt or dt < since or not bsp or not ipmin or bsp < min_bsp:
+                if not dt:
+                    diag["bad_date"] += 1
+                    continue
+                if dt < since:
+                    diag["too_old"] += 1
+                    continue
+                if not bsp:
+                    diag["no_bsp"] += 1
+                    continue
+                if not ipmin:
+                    diag["no_inplay_low"] += 1
+                    continue
+                if bsp < min_bsp:
+                    diag["bsp_below_min"] += 1
                     continue
                 name = clean_name(row.get("SELECTION_NAME"))
                 uid = (row.get("EVENT_ID"), name)
@@ -155,10 +181,16 @@ def main():
     ap.add_argument("--no-download", action="store_true")
     a = ap.parse_args()
 
+    diag = {}
     if not a.no_download:
-        download(a.data_dir, a.days)
+        diag["download"] = download(a.data_dir, a.days)
     since = datetime.now() - timedelta(days=a.days)
-    rows = build(load_runs(a.data_dir, since, a.min_bsp), a.min_runs, a.min_rate)
+    runs = load_runs(a.data_dir, since, a.min_bsp, diag)
+    diag["runs_counted"] = len(runs)
+    rows = build(runs, a.min_runs, a.min_rate)
+    diag["horses_matching"] = len(rows)
+    diag_text = "\n".join(f"{k}: {v}" for k, v in diag.items())
+    print(diag_text)
 
     todays = set()
     if a.runners:
@@ -189,6 +221,7 @@ def main():
             f"white-space:nowrap}}th{{background:#eee}}</style>"
             f"<h2>Horses halving in-play in {int(a.min_rate*100)}%+ of runs ({a.min_runs}+ runs, last {a.days} days) - {stamp}</h2>"
             f"<p>{len(rows)} horses. Historical frequencies, not tips. 18+ BeGambleAware.org</p>"
+            f"<details{' open' if not rows else ''}><summary>Diagnostics</summary><pre style='white-space:pre-wrap'>{html.escape(diag_text)}</pre></details>"
             f"<div class=w><table><tr>{head}</tr>{body}</table></div>")
     with open(os.path.join(a.out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
