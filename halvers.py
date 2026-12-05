@@ -13,6 +13,8 @@ Usage:
                                          # (one horse name per line)
   python halvers.py --no-download        # use files already in ./bsp_data
 
+Run it once a day (cron / Task Scheduler). Outputs go to ./output/.
+
 "Halved" = in-play low (IPMIN) <= BSP / 2, the same definition doubleorbust.com
 uses. Only runners with BSP >= --min-bsp (default 2.02) are counted.
 """
@@ -50,7 +52,12 @@ def download(data_dir, days):
             if os.path.exists(path) and not recent:
                 continue
             try:
-                req = urllib.request.Request(file_url(region, d), headers={"User-Agent": "Mozilla/5.0"})
+                req = urllib.request.Request(file_url(region, d), headers={
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                    "Accept": "text/csv,text/plain,*/*;q=0.8",
+                    "Accept-Language": "en-GB,en;q=0.9",
+                    "Referer": "https://promo.betfair.com/betfairsp/prices/index.php",
+                })
                 with urllib.request.urlopen(req, timeout=30) as r:
                     data = r.read()
                 with open(path, "wb") as f:
@@ -215,18 +222,4 @@ def main():
     body = "".join(
         "<tr>" + "".join(f"<td>{html.escape(str(r.get(c, '')))}</td>" for c in cols) + "</tr>"
         for r in rows)
-    page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-            f"<title>Halvers {stamp}</title><style>body{{font:14px system-ui;margin:12px}}"
-            f".w{{overflow-x:auto}}table{{border-collapse:collapse}}td,th{{border:1px solid #ccc;padding:4px 8px;"
-            f"white-space:nowrap}}th{{background:#eee}}</style>"
-            f"<h2>Horses halving in-play in {int(a.min_rate*100)}%+ of runs ({a.min_runs}+ runs, last {a.days} days) - {stamp}</h2>"
-            f"<p>{len(rows)} horses. Historical frequencies, not tips. 18+ BeGambleAware.org</p>"
-            f"<details{' open' if not rows else ''}><summary>Diagnostics</summary><pre style='white-space:pre-wrap'>{html.escape(diag_text)}</pre></details>"
-            f"<div class=w><table><tr>{head}</tr>{body}</table></div>")
-    with open(os.path.join(a.out_dir, "index.html"), "w", encoding="utf-8") as f:
-        f.write(page)
-    print(f"{len(rows)} horses written to {a.out_dir}/halvers_{stamp}.csv and index.html")
-
-
-if __name__ == "__main__":
-    main()
+    page = (f"<!doctype html><meta charset=utf-8>
